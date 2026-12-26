@@ -5,7 +5,7 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
   };
 
-  outputs = { nixpkgs, flake-utils, ... }@inputs:
+  outputs = { nixpkgs, ... }@inputs:
     let
       mkTLBNixosSystem = buildSystem: nixpkgs.lib.nixosSystem {
         specialArgs = {

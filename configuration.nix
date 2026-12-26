@@ -82,7 +82,7 @@
     wait-online.enable = false;
     networks."10-wlan0-ap" = {
       matchConfig.Name = "wlan0";
-      address = [ "192.168.0.1/24" ];
+      address = [ "192.168.7.1/24" ];
       networkConfig = {
         DHCPServer = true;
         IPv4Forwarding = false;
@@ -103,6 +103,7 @@
       driver = "nl80211";
       countryCode = "US";
       wifi4.enable = true;
+      wifi4.capabilities = ["HT40" "SHORT-GI-20"];
 
       networks.wlan0 = {
         ssid = config.networking.hostName;
@@ -138,6 +139,9 @@
     extraGroups = [ "wheel" "networkmanager" ];
     initialPassword = "password";
   };
+
+  # Allow to upload new generations through ssh with slug user account
+  nix.settings.trusted-users = [ "slug" ];
 
   services.getty.autologinUser = "slug";
 
