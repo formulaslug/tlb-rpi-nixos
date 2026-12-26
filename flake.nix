@@ -3,43 +3,45 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
-    flake-utils.url = "github:numtide/flake-utils"; # easy system enumeration
-    nixos-hardware.url = "github:NixOS/nixos-hardware";
-    nixos-hardware.inputs.nixpkgs.follows = "nixpkgs";
   };
 
   outputs = { nixpkgs, flake-utils, ... }@inputs:
-    flake-utils.lib.eachDefaultSystem (system:
-      let
-        # pkgs = import nixpkgs { inherit system; };
-        # Used to cross-compile the custom aarch64 kernel
-        crossPkgsAarch64 = import nixpkgs {
-          localSystem = system;
-          crossSystem = "aarch64-linux";
-        };
-      in
-      {
-        nixosConfigurations.tlb-pi02w = nixpkgs.lib.nixosSystem {
-          specialArgs = { inherit inputs crossPkgsAarch64; };
-          modules = [
-            # We'll use sd-image.nix instead of sd-image-aarch64.nix, and
-            # populate the aarch64 stuff manually (such as config.txt and
-            # the rpi firmware). This way we avoid some other included bloat.
-            # See ./configuration.nix
-            "${nixpkgs}/nixos/modules/installer/sd-card/sd-image.nix"
+    let
+      mkTLBNixosSystem = buildSystem: nixpkgs.lib.nixosSystem {
+        specialArgs = {
+          inherit inputs;
 
-            {
-              # Instead of specifying our native buildPlatform - which requires
-              # cross-compiling the entire OS (not just linux) to aarch64 - we
-              # can let buildPlatform default to hostPlatform and pretend we
-              # are aarch64-linux, which will use the binary cache for
-              # everything except the kernel which we'll call with crossPkgs.
-              #nixpkgs.buildPlatform = system;
-              nixpkgs.hostPlatform = "aarch64-linux";
-            }
-
-            ./configuration.nix
-          ];
+          # Used to compile the custom aarch64 kernel. On x64 hosts its a
+          # cross-compiled package set, on arm64 hosts its native package set
+          crossPkgsAarch64 = import nixpkgs {
+            localSystem = buildSystem;
+            crossSystem = "aarch64-linux";
+          };
         };
-      });
+        modules = [
+          # We use sd-image.nix instead of sd-image-aarch64.nix, and
+          # populate the aarch64 stuff manually (such as config.txt and
+          # the rpi firmware). This way we avoid some other included bloat.
+          # See ./configuration.nix
+          "${nixpkgs}/nixos/modules/installer/sd-card/sd-image.nix"
+
+          {
+            # Instead of specifying our native buildPlatform - which requires
+            # cross-compiling the entire OS (not just linux) to aarch64 - we
+            # can let buildPlatform default to hostPlatform and pretend we
+            # are aarch64-linux, which will use the binary cache for
+            # everything except the kernel which we'll call with
+            # crossPkgsAarch64.
+            nixpkgs.buildPlatform = "aarch64-linux";
+            nixpkgs.hostPlatform = "aarch64-linux";
+          }
+
+          ./configuration.nix
+        ];
+      };
+    in
+    {
+      nixosConfigurations.tlb-pi02w-x64-builder = mkTLBNixosSystem "x86_64-linux";
+      nixosConfigurations.tlb-pi02w-arm64-builder = mkTLBNixosSystem "aarch64-linux";
+    };
 }
