@@ -1,14 +1,19 @@
 # This file is based on https://github.com/NixOS/nixpkgs/blob/master/nixos/modules/installer/sd-card/sd-image-aarch64.nix#L33
 
-kernel=u-boot.bin
+# Boot straight into linux, no secondary bootloader
+kernel=Image  
+# kernel=u-boot.bin
 
 # Boot in 64-bit mode.
 arm_64bit=1
 
-# U-Boot needs this to work, regardless of whether UART is actually used or not.
-# Look in arch/arm/mach-bcm283x/Kconfig in the U-Boot tree to see if this is still
-# a requirement in the future.
 enable_uart=1
+
+# Give up VRAM for more free system memory:
+# Disable camera which automatically reserves 128MB VRAM
+start_x = 0;
+# Reduce allocation of VRAM to 16MB minimum for non-rotated (32MB for rotated)
+gpu_mem = 16;
 
 # Prevent the firmware from smashing the framebuffer setup done by the mainline kernel
 # when attempting to show low-voltage or overtemperature warnings.

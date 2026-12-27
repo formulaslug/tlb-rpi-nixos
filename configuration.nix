@@ -1,11 +1,14 @@
-{ lib, config, pkgs, crossPkgsAarch64, ... }: {
+{ inputs, lib, config, pkgs, crossPkgsAarch64, ... }: {
   system.stateVersion = "26.11";
 
-  # Use u-boot instead of grub
+  # # Use u-boot instead of grub
+  # Disable bootloaders, RPIs boot firmware will load linux directly
   boot.loader = {
     grub.enable = false;
-    generic-extlinux-compatible.enable = true;
+    generic-extlinux-compatible.enable = false;
   };
+  boot.initrd.enable = false;
+
   boot.consoleLogLevel = 7;
   boot.kernelParams = [
     # todo: are these right?
@@ -15,11 +18,23 @@
     "console=ttyGS0,115200n8"
     # console=serial0,115200 console=tty1
     "earlycon=uart8250,mmio32,0x3f215040" # This is only visible on the physical uart pins, not USB
+
+    # Add "-02" to the firmware partition uuid, which will equal the root
+    # partition uuid
+    "root=PARTUUID=${builtins.substring (2) (-1) (lib.toUpper config.sdImage.firmwarePartitionID)}-02"
+    "rootfstype=ext4"
+    "rootwait"
+
+    # /boot/init is symlinked to ${config.system.build.toplevel}/init in
+    # sdImage.populateRootCommands
+    "init=/boot/init"
   ];
 
-  # Don't compress the initramfs, saves some boot time (also disabled kernel
-  # compression suport)
-  boot.initrd.compressor = "cat";
+  # security.lsm = [];
+
+  # # Don't compress the initramfs, saves some boot time (also disabled kernel
+  # # compression suport)
+  # boot.initrd.compressor = "cat";
 
   # Don't bother zstd compressing SD card image, takes too long
   sdImage.compressImage = false;
@@ -27,8 +42,11 @@
   # Note: Commands below will populate / by placing files in ./files
   sdImage.populateRootCommands = ''
     mkdir -p ./files/boot
-    ${config.boot.loader.generic-extlinux-compatible.populateCmd} -c ${config.system.build.toplevel} -d ./files/boot
+    ln -s ${config.system.build.toplevel}/init ./files/boot/init
   '';
+  # mkdir -p ./files/boot
+  # ${config.boot.loader.generic-extlinux-compatible.populateCmd} -c ${config.system.build.toplevel} -d ./files/boot
+
   # Based on https://github.com/NixOS/nixpkgs/blob/master/nixos/modules/installer/sd-card/sd-image-aarch64.nix#L79
   # Note: Commands below will populate /boot/firmware by placing files in ./firmware.
   # Note: We use rpi's kernel source which builds all the relevant .dtb firmware
@@ -36,13 +54,18 @@
   # does
   sdImage.populateFirmwareCommands = ''
     # Install proprietary firmware components (raspberrypifw)
-    (cd ${pkgs.raspberrypifw}/share/raspberrypi/boot && cp bootcode.bin fixup*.dat start*.elf $NIX_BUILD_TOP/firmware/)
+    cp ${pkgs.raspberrypifw}/share/raspberrypi/boot/{bootcode.bin,fixup*.dat,start*.elf} firmware/
 
-    # Install bootloader (u-boot for aarch64)
-    cp ${pkgs.ubootRaspberryPiAarch64}/u-boot.bin firmware/u-boot.bin
+    # # Install bootloader (u-boot for aarch64)
+    # cp ${pkgs.ubootRaspberryPiAarch64}/u-boot.bin firmware/
+    # Install our kernel image here so we can skip using a bootloader
+    cp ${config.boot.kernelPackages.kernel}/Image firmware/
 
-    # Add the config
+    # Add the config.txt
     cp ${./config.txt} firmware/config.txt
+
+    # Add the cmdline.txt
+    echo "${lib.concatStringsSep " " config.boot.kernelParams}" > firmware/cmdline.txt
 
     # Add the built DTB files from the kernel output to firmware so the
     # start.elf gpu firmware can load them
@@ -59,6 +82,11 @@
   # Preference
   sdImage.rootVolumeLabel = "NIXOS_ROOT";
   sdImage.firmwarePartitionName = "FIRMWARE";
+
+  # Kernel image + all the dtbs and firmware is >30MB
+  sdImage.firmwareSize = 64;
+  # Prevent Nix from adding noauto/nofail to this partition so it always mounts
+  fileSystems."/boot/firmware".options = lib.mkForce [ "defaults "];
 
   networking = {
     usePredictableInterfaceNames = true;
@@ -143,49 +171,15 @@
   # Allow to upload new generations through ssh with slug user account
   nix.settings.trusted-users = [ "slug" ];
 
-  services.getty.autologinUser = "slug";
+  #services.getty.autologinUser = "slug";
 
   networking.hostName = "tel-onboard"; # tel-receiver
-
-  # services.avahi = {
-  #   enable = true;
-  #   nssmdns4 = true;
-  #   openFirewall = true;
-  #   settings.publish = {
-  #     publish-domain = true;
-  #     publish-workstation = true;
-  #     publish-addresses = true;
-  #     disable-publishing = false;
-  #   };
-  # };
 
   hardware = {
     enableRedistributableFirmware = lib.mkForce false;
 
     firmware = [ pkgs.raspberrypiWirelessFirmware ]; # Keep this to make sure wifi works
     firmwareCompression = "none"; # save some boot time hopefully
-
-    # i2c.enable = true;
-
-    # deviceTree = {
-    #   enable = true;
-    #   filter = "*2837*";
-    #
-    #   overlays = [
-    #     {
-    #       name = "enable-i2c";
-    #       dtsFile = ./dts/i2c.dts;
-    #     }
-    #     {
-    #       name = "pwm-2chan";
-    #       dtsFile = ./dts/pwm.dts;
-    #     }
-    #     {
-    #       name = "spi1-2cs";
-    #       dtsFile = ./dts/spi.dts;
-    #     }
-    #   ];
-    # };
   };
 
   # FUTURE: These would reduce SD card image size by 500MB by not copying
@@ -200,15 +194,26 @@
   system.tools.nixos-build-vms.enable = false;
   system.tools.nixos-generate-config.enable = false;
 
+  nix.settings.experimental-features = [ "nix-command" "flakes" ];
+
+  # add flake inputs as registrys to make nix3 commands consistent with the flake
+  nix.registry = lib.mapAttrs (_: value: { flake = value; }) inputs;
+  # add flake inputs to system's legacy channels to make legacy nix- commands consistent too
+  nix.nixPath = lib.mapAttrsToList (key: value: "${key}=${value.to.path}") config.nix.registry;
+
+
   # Save space hopefully
   documentation.enable = false;
 
   environment.defaultPackages = lib.mkForce [ ];
   # buildPlatform defaults to hostPlatform so this fetches from aarch64 cache
   environment.systemPackages = with pkgs; [
-    git
+    gitMinimal
     vim
     btop
+    file
+    curl
+    lsof
   ];
 
   boot = {
@@ -243,11 +248,11 @@
       in
       crossPkgsAarch64.linuxPackagesFor kernel;
 
-    initrd.availableKernelModules = [
-      "xhci_pci"
-      "usbhid"
-      "usb_storage"
-    ];
+    # initrd.availableKernelModules = [
+    #   "xhci_pci"
+    #   "usbhid"
+    #   "usb_storage"
+    # ];
   };
 
   # fix the following error :
