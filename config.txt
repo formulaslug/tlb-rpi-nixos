@@ -1,8 +1,7 @@
 # This file is based on https://github.com/NixOS/nixpkgs/blob/master/nixos/modules/installer/sd-card/sd-image-aarch64.nix#L33
 
-# Boot straight into linux, no secondary bootloader
+# Boot straight into linux, fade secondary bootloader
 kernel=Image  
-# kernel=u-boot.bin
 
 # Boot in 64-bit mode.
 arm_64bit=1

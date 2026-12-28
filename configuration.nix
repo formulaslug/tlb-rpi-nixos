@@ -1,50 +1,17 @@
 { inputs, lib, config, pkgs, crossPkgsAarch64, ... }: {
-  system.stateVersion = "26.11";
-
-  # # Use u-boot instead of grub
-  # Disable bootloaders, RPIs boot firmware will load linux directly
-  boot.loader = {
-    grub.enable = false;
-    generic-extlinux-compatible.enable = false;
-  };
-  boot.initrd.enable = false;
-
-  boot.consoleLogLevel = 7;
-  boot.kernelParams = [
-    # todo: are these right?
-    "console=ttyS0,115200n8"
-    "console=ttyAMA0,115200n8"
-    "console=tty0"
-    "console=ttyGS0,115200n8"
-    # console=serial0,115200 console=tty1
-    "earlycon=uart8250,mmio32,0x3f215040" # This is only visible on the physical uart pins, not USB
-
-    # Add "-02" to the firmware partition uuid, which will equal the root
-    # partition uuid
-    "root=PARTUUID=${builtins.substring (2) (-1) (lib.toUpper config.sdImage.firmwarePartitionID)}-02"
-    "rootfstype=ext4"
-    "rootwait"
-
-    # /boot/init is symlinked to ${config.system.build.toplevel}/init in
-    # sdImage.populateRootCommands
-    "init=/boot/init"
-  ];
-
-  # security.lsm = [];
-
-  # # Don't compress the initramfs, saves some boot time (also disabled kernel
-  # # compression suport)
-  # boot.initrd.compressor = "cat";
+  ### SD-Card Image Builder Options
 
   # Don't bother zstd compressing SD card image, takes too long
   sdImage.compressImage = false;
-  # Taken from https://github.com/NixOS/nixpkgs/blob/master/nixos/modules/installer/sd-card/sd-image-aarch64.nix#L110
-  # Note: Commands below will populate / by placing files in ./files
+
+  sdImage.rootVolumeLabel = "NIXOS_ROOT";
+  sdImage.firmwarePartitionName = "FIRMWARE";
+
+  # Note: Commands below will populate / by placing files in ./files.
   sdImage.populateRootCommands = ''
     mkdir -p ./files/boot
-    ln -s ${config.system.build.toplevel}/init ./files/boot/init
+    ln -snf ${config.system.build.toplevel}/init ./files/boot/init
   '';
-  # mkdir -p ./files/boot
   # ${config.boot.loader.generic-extlinux-compatible.populateCmd} -c ${config.system.build.toplevel} -d ./files/boot
 
   # Based on https://github.com/NixOS/nixpkgs/blob/master/nixos/modules/installer/sd-card/sd-image-aarch64.nix#L79
@@ -73,36 +40,92 @@
     cp -r ${config.boot.kernelPackages.kernel}/dtbs/overlays firmware/overlays
   '';
 
-  # Let the proprietary GPU firmware load the DTB files and apply config.txt
-  # dtoverlays instead of nixos loading them via the bootloader which overrides
-  # the standard rpi gpu startup process. DTB files are copied from kernel build
-  # output into the firmware partition in sdImage.populateFirmwareCommands
+  # Kernel image + all the dtbs and firmware is >30MB
+  sdImage.firmwareSize = 96;
+
+
+  ### NixOS Options
+
+  # Since we yeeted initrd and the bootloader we have to use a custom boot setup
+  # script to install the new generation
+  system.build.installBootLoader = pkgs.writeShellScript "setup-rpi-boot" ''
+    # Script executed by `switch-to-configuration` with $1=/path/to/nixos-system
+    system="$1"
+
+    export PATH="${pkgs.coreutils}/bin"
+
+    echo "Running setup-rpi-boot for new generation ($system)"
+    set -x
+
+    # Update init script
+    ln -snf "$system/init" /boot/init
+
+    # Update kernel image
+    cp -f "$system/kernel" /boot/firmware/Image.new
+    mv -f /boot/firmware/Image.new /boot/firmware/Image
+
+    # Update the config.txt
+    cp ${./config.txt} /boot/firmware/config.txt
+
+    # Update the cmdline.txt
+    echo "${lib.concatStringsSep " " config.boot.kernelParams}" > /boot/firmware/cmdline.txt
+
+    # Update DTB files
+    cp -f ${config.boot.kernelPackages.kernel}/dtbs/broadcom/* /boot/firmware/
+    cp -f -r ${config.boot.kernelPackages.kernel}/dtbs/overlays /boot/firmware/overlays
+
+    set +x
+
+  '';
+
+  system.stateVersion = "26.11";
+
+  # Disable bootloaders, RPIs boot firmware will load linux directly. This
+  # requires some work to make generations switch and behave correctly
+  boot.loader.grub.enable = false;
+  boot.loader.generic-extlinux-compatible.enable = false;
+  # Disable initrd, we don't need it
+  boot.initrd.enable = false;
+
+  boot.consoleLogLevel = 7;
+  boot.kernelParams = [
+    # todo: are these right?
+    # "console=ttyS0,115200n8"
+    # "console=ttyAMA0,115200n8"
+    # "console=tty0"
+    "console=ttyGS0,115200n8"
+    # "console=serial0,115200" "console=tty1"
+    # "earlycon=uart8250,mmio32,0x3f215040" # This is only visible on the physical uart pins, not USB
+
+    # Add "-02" to the firmware partition uuid, which will equal the root
+    # partition uuid
+    "root=PARTUUID=${builtins.substring (2) (-1) (lib.toUpper config.sdImage.firmwarePartitionID)}-02"
+    "rootfstype=ext4"
+    "rootwait"
+
+    # /boot/init is symlinked to ${config.system.build.toplevel}/init
+    "init=/boot/init"
+  ];
+
+  # Let the proprietary GPU firmware load the DTB files in /boot/firmware and
+  # apply config.txt dtoverlays instead of nixos loading them via the bootloader
+  # which overrides the standard rpi gpu startup process. DTB files are copied
+  # from kernel build output into the firmware partition
   hardware.deviceTree.enable = false;
 
-  # Preference
-  sdImage.rootVolumeLabel = "NIXOS_ROOT";
-  sdImage.firmwarePartitionName = "FIRMWARE";
-
-  # Kernel image + all the dtbs and firmware is >30MB
-  sdImage.firmwareSize = 64;
   # Prevent Nix from adding noauto/nofail to this partition so it always mounts
   fileSystems."/boot/firmware".options = lib.mkForce [ "defaults "];
+  # Saves ~1s boot time but will not catch corruptions
+  fileSystems."/boot/firmware".noCheck = true;
 
+  # journald don't bother rotating and storing to disk all the time
+  services.journald.settings.Journal.Storage = "volatile";
+
+  # Networking configurations
   networking = {
     usePredictableInterfaceNames = true;
     useDHCP = false;
     wireless.enable = false;
-    # interfaces."wlan0".useDHCP = true;
-    # wireless = {
-    #   enable = true;
-    #   interfaces = [ "wlan0" ];
-    #   networks = {
-    #     # ! Change the following to connect to your own network
-    #     # "<ssid>" = {
-    #     #   psk = "<ssid-key>";
-    #     # };
-    #   };
-    # };
     firewall.allowedUDPPorts = [ 67 ]; # DHCPServer
   };
   systemd.network = {
@@ -119,7 +142,7 @@
         PoolOffset = 10;
         PoolSize = 100;
         EmitDNS = false;
-        EmitRouter = true;
+        EmitRouter = false;
       };
     };
   };
@@ -146,6 +169,7 @@
     };
   };
 
+  # sshd
   services.openssh = {
     enable = true;
     openFirewall = true;
@@ -154,24 +178,24 @@
       PasswordAuthentication = true; # true is not recommended for obvious reasons, but fuck it
     };
 
+    startWhenNeeded = true; # save ~500ms boot
   };
 
-  # NTP time sync
-  services.timesyncd.enable = true;
+  # NTP time sync - disable unless we wanna connect tlb pi to the internet
+  services.timesyncd.enable = false;
 
-  # Change the following configuration
-  users.users.slug = {
+  users.users."slug" = {
     isNormalUser = true;
     home = "/home/slug";
     description = "Slug";
-    extraGroups = [ "wheel" "networkmanager" ];
+    extraGroups = [ "wheel" ];
     initialPassword = "password";
   };
 
+  services.getty.autologinUser = "slug";
+
   # Allow to upload new generations through ssh with slug user account
   nix.settings.trusted-users = [ "slug" ];
-
-  #services.getty.autologinUser = "slug";
 
   networking.hostName = "tel-onboard"; # tel-receiver
 
@@ -205,7 +229,7 @@
   # Save space hopefully
   documentation.enable = false;
 
-  environment.defaultPackages = lib.mkForce [ ];
+  environment.defaultPackages = lib.mkForce [ ]; # some junk in here by default
   # buildPlatform defaults to hostPlatform so this fetches from aarch64 cache
   environment.systemPackages = with pkgs; [
     gitMinimal
@@ -217,23 +241,40 @@
   ];
 
   boot = {
-    # Pi Zero 2 W is basically a trimmed down Pi 3, kernels are identical
+    # Instructions for entering the shell with this kernel source to play with
+    # defconfig:
+    # - mkdir tmp && cd tmp
+    # - nix develop ..#nixosConfigurations.x86_64-linux.tlb-pi02w-x64-builder.config.boot.kernelPackages.kernel.configEnv
+    # - unpackPhase
+    # - cd source
+    # - patchPhase
+    # - make ARCH=arm64 bcm2711_defconfig
+    # - make ARCH=arm64 menuconfig
+    # - cp .config ../path/to/tlb-rpi-nixos/bcm2711_defconfig_superminimal
+    # note: overlays in ./arch/arm/boot/dts/overlays/, ./arch/arm/boot/dts/broadcom/
     kernelPackages =
       let
-        # rpi-kernel = crossPkgsAarch64.callPackage "${inputs.nixos-hardware}/raspberry-pi/common/kernel.nix" { rpiVersion = 3; };
+        # modDirVersion = "6.18.65-v8";
+        # tag = "stable_20261127";
+        modDirVersion = "6.18.70-v8";
+        rev = "ba32401d1a428be5a16e4900d03ec8334f8e5a42";
 
-        modDirVersion = "6.18.65-v8";
-        tag = "stable_20261127";
-
+        # - We use a linuxManualConfig so we can pass our own configfile curated
+        # with menuconfig.
+        # - We use crossPkgsAarch64 for this specifically to instruct Nix to
+        # cross compile it from our native buildPlatform to aarch64 instead of
+        # trying to emulate a native aarch64 compiler when it doesn't find this
+        # kernel in the binary cache.
+        # - Somewhat loosely based on https://github.com/NixOS/nixos-hardware/blob/master/raspberry-pi/common/kernel.nix
         kernel = crossPkgsAarch64.linuxManualConfig {
           pname = "linux-rpi";
-          version = "${modDirVersion}-${tag}";
+          version = "${modDirVersion}-${builtins.substring 0 7 rev}";
           inherit modDirVersion;
           src = pkgs.fetchFromGitHub {
             owner = "raspberrypi";
             repo = "linux";
-            hash = "sha256-VbyXdyMxhWvNv3GGJvs0D330xzc1pwP6IpXpe2Q/o4g=";
-            inherit tag;
+            hash = "sha256-pT8gauwd7GYIxH3wi0kA4xeXZgt+Rw+/iY3Iacwuork=";
+            inherit rev;
           };
 
           configfile = ./bcm2711_defconfig_superminimal;
@@ -247,12 +288,6 @@
         };
       in
       crossPkgsAarch64.linuxPackagesFor kernel;
-
-    # initrd.availableKernelModules = [
-    #   "xhci_pci"
-    #   "usbhid"
-    #   "usb_storage"
-    # ];
   };
 
   # fix the following error :
