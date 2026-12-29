@@ -41,6 +41,9 @@
       };
     in
     {
+      # If you're on an x64 system, build tlb-pi02w-x64-builder.
+      # If you're on an arm64 system, build tlb-pi02w-arm64-builder.
+      # This way the correct cross compiler is chosen for the kernel.
       nixosConfigurations.tlb-pi02w-x64-builder = mkTLBNixosSystem "x86_64-linux";
       nixosConfigurations.tlb-pi02w-arm64-builder = mkTLBNixosSystem "aarch64-linux";
     };

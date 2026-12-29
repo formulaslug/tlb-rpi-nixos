@@ -46,6 +46,8 @@
 
   ### NixOS Options
 
+  # Some inspiration taken from https://github.com/plmercereau/nixos-pi-zero-2
+
   # Since we yeeted initrd and the bootloader we have to use a custom boot setup
   # script to install the new generation
   system.build.installBootLoader = pkgs.writeShellScript "setup-rpi-boot" ''
