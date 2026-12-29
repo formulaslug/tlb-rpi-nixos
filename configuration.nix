@@ -46,7 +46,10 @@
 
   ### NixOS Options
 
-  # Some inspiration taken from https://github.com/plmercereau/nixos-pi-zero-2
+  # Some inspiration taken from:
+  # https://github.com/plmercereau/nixos-pi-zero-2
+  # https://kittenlabs.de/blog/2024/09/01/extreme-pi-boot-optimization
+  # https://github.com/Manawyrm/SolarCamPi-Buildroot/blob/v2/buildroot/board/raspberrypi0w/config.txt
 
   # Since we yeeted initrd and the bootloader we have to use a custom boot setup
   # script to install the new generation
