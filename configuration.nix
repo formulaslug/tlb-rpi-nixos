@@ -38,6 +38,7 @@
     # start.elf gpu firmware can load them
     cp ${config.boot.kernelPackages.kernel}/dtbs/broadcom/* firmware/
     cp -r ${config.boot.kernelPackages.kernel}/dtbs/overlays firmware/overlays
+    cp ${./morse-spi.dtbo} firmware/overlays
   '';
 
   # Kernel image + all the dtbs and firmware is >30MB
@@ -78,6 +79,7 @@
     # Update DTB files
     cp -f ${config.boot.kernelPackages.kernel}/dtbs/broadcom/* /boot/firmware/
     cp -f -r ${config.boot.kernelPackages.kernel}/dtbs/overlays /boot/firmware/overlays
+    cp ${./morse-spi.dtbo} /boot/firmware/overlays
 
     set +x
 
@@ -102,7 +104,7 @@
     # "console=serial0,115200" "console=tty1"
     # "earlycon=uart8250,mmio32,0x3f215040" # This is only visible on the physical uart pins, not USB
 
-    # Add "-02" to the firmware partition uuid, which will equal the root
+    # Appends "-02" to the firmware partition uuid, which will equal the root
     # partition uuid
     "root=PARTUUID=${builtins.substring (2) (-1) (lib.toUpper config.sdImage.firmwarePartitionID)}-02"
     "rootfstype=ext4"
@@ -116,12 +118,15 @@
   # apply config.txt dtoverlays instead of nixos loading them via the bootloader
   # which overrides the standard rpi gpu startup process. DTB files are copied
   # from kernel build output into the firmware partition
-  hardware.deviceTree.enable = false;
+  # Eventually we could try embedding the dtoverlays statically here with ovmerge
+  hardware.deviceTree = {
+    enable = false;
+  };
 
   # Prevent Nix from adding noauto/nofail to this partition so it always mounts
-  fileSystems."/boot/firmware".options = lib.mkForce [ "defaults "];
-  # Saves ~1s boot time but will not catch corruptions
-  fileSystems."/boot/firmware".noCheck = true;
+  fileSystems."/boot/firmware".options = lib.mkForce [ "defaults " ];
+  # # Saves ~1s boot time but will not catch corruptions # re-enable when everything is readonly except logs partition
+  # fileSystems."/boot/firmware".noCheck = true;
 
   # journald don't bother rotating and storing to disk all the time
   services.journald.settings.Journal.Storage = "volatile";
@@ -159,7 +164,7 @@
       driver = "nl80211";
       countryCode = "US";
       wifi4.enable = true;
-      wifi4.capabilities = ["HT40" "SHORT-GI-20"];
+      wifi4.capabilities = [ "HT40" "SHORT-GI-20" ];
 
       networks.wlan0 = {
         ssid = config.networking.hostName;
@@ -207,7 +212,12 @@
   hardware = {
     enableRedistributableFirmware = lib.mkForce false;
 
-    firmware = [ pkgs.raspberrypiWirelessFirmware ]; # Keep this to make sure wifi works
+    firmware = [
+      # Keep this to make sure wifi works
+      pkgs.raspberrypiWirelessFirmware
+
+      (pkgs.callPackage ./morse_firmware.nix { })
+    ];
     firmwareCompression = "none"; # save some boot time hopefully
   };
 
@@ -243,65 +253,94 @@
     file
     curl
     lsof
+    # raspi-utils # kinda big, but want vclog :/
   ];
 
-  boot = {
-    # Instructions for entering the shell with this kernel source to play with
-    # defconfig:
-    # - mkdir tmp && cd tmp
-    # - nix develop ..#nixosConfigurations.x86_64-linux.tlb-pi02w-x64-builder.config.boot.kernelPackages.kernel.configEnv
-    # - unpackPhase
-    # - cd source
-    # - patchPhase
-    # - make ARCH=arm64 bcm2711_defconfig
-    # - make ARCH=arm64 menuconfig
-    # - cp .config ../path/to/tlb-rpi-nixos/bcm2711_defconfig_superminimal
-    # note: overlays in ./arch/arm/boot/dts/overlays/, ./arch/arm/boot/dts/broadcom/
-    kernelPackages =
-      let
-        # modDirVersion = "6.18.65-v8";
-        # tag = "stable_20261127";
-        modDirVersion = "6.18.70-v8";
-        rev = "ba32401d1a428be5a16e4900d03ec8334f8e5a42";
-
-        # - We use a linuxManualConfig so we can pass our own configfile curated
-        # with menuconfig.
-        # - We use crossPkgsAarch64 for this specifically to instruct Nix to
-        # cross compile it from our native buildPlatform to aarch64 instead of
-        # trying to emulate a native aarch64 compiler when it doesn't find this
-        # kernel in the binary cache.
-        # - Somewhat loosely based on https://github.com/NixOS/nixos-hardware/blob/master/raspberry-pi/common/kernel.nix
-        kernel = crossPkgsAarch64.linuxManualConfig {
-          pname = "linux-rpi";
-          version = "${modDirVersion}-${builtins.substring 0 7 rev}";
-          inherit modDirVersion;
-          src = pkgs.fetchFromGitHub {
-            owner = "raspberrypi";
-            repo = "linux";
-            hash = "sha256-pT8gauwd7GYIxH3wi0kA4xeXZgt+Rw+/iY3Iacwuork=";
-            inherit rev;
-          };
-
-          configfile = ./bcm2711_defconfig_superminimal;
-
-          features = { efiBootStub = false; };
-
-          kernelPatches = with crossPkgsAarch64.kernelPatches; [
-            bridge_stp_helper
-            request_key_helper
-          ];
+  # Custom RPI Linux Kernel. Notes:
+  # - We use a linuxManualConfig so we can pass our own configfile curated
+  # with menuconfig.
+  # - We use crossPkgsAarch64 for this specifically to instruct Nix to
+  # cross compile it from our native buildPlatform to aarch64 instead of
+  # trying to emulate a native aarch64 compiler when it doesn't find this
+  # kernel in the binary cache.
+  # - Somewhat loosely based on https://github.com/NixOS/nixos-hardware/blob/master/raspberry-pi/common/kernel.nix
+  #
+  # Instructions for entering the shell with this kernel source to play with
+  # defconfig:
+  # - mkdir tmp && cd tmp
+  # - nix-shell -p ncurses pkg-config
+  # - nix develop ..#nixosConfigurations.x86_64-linux.tlb-pi02w-x64-builder.config.boot.kernelPackages.kernel
+  # - unpackPhase
+  # - cd source
+  # - patchPhase
+  # - make ARCH=arm64 bcm2711_defconfig
+  # - make ARCH=arm64 menuconfig
+  # - cp .config ../path/to/tlb-rpi-nixos/bcm2711_defconfig_superminimal
+  # note: overlays in ./arch/arm/boot/dts/overlays/, ./arch/arm/boot/dts/broadcom/
+  boot.kernelPackages =
+    let
+      # modDirVersion = "6.18.70-v8"; # "6.18.65-v8";
+      # rev = "ba32401d1a428be5a16e4900d03ec8334f8e5a42"; # "stable_20261127";
+      # kernel = crossPkgsAarch64.linuxManualConfig {
+      #   pname = "linux-rpi";
+      #   version = "${modDirVersion}-${builtins.substring 0 7 rev}";
+      #   inherit modDirVersion;
+      #   src = pkgs.fetchFromGitHub {
+      #     owner = "raspberrypi";
+      #     repo = "linux";
+      #     hash = "sha256-pT8gauwd7GYIxH3wi0kA4xeXZgt+Rw+/iY3Iacwuork=";
+      #     inherit rev;
+      #   };
+      #
+      #   configfile = ./bcm2711_defconfig_superminimal;
+      #
+      #   features = { efiBootStub = false; };
+      #
+      #   kernelPatches = with crossPkgsAarch64.kernelPatches; [
+      #     bridge_stp_helper
+      #     request_key_helper
+      #   ];
+      # };
+      modDirVersion = "6.6.31-v8";
+      rev = "c7147278060ee31c07f4d49fa85eb0aef23aa09f"; # mm/rpi-6.6.31/mm6108-2.3.x
+      kernel = crossPkgsAarch64.linuxManualConfig {
+        pname = "linux-rpi";
+        version = "${modDirVersion}-${builtins.substring 0 7 rev}";
+        inherit modDirVersion;
+        src = pkgs.fetchFromGitHub {
+          owner = "MorseMicro";
+          repo = "rpi-linux";
+          hash = "sha256-QPQm9hEvyeYntTN6fEJm5HQxP/Q+Sw+T+CgPxaBd46g=";
+          inherit rev;
         };
-      in
-      crossPkgsAarch64.linuxPackagesFor kernel;
-  };
+
+        configfile = ./bcm2711_defconfig_superminimal;
+
+        features = { efiBootStub = false; };
+
+        kernelPatches = with crossPkgsAarch64.kernelPatches; [
+          bridge_stp_helper
+          request_key_helper
+        ];
+      };
+    in
+    crossPkgsAarch64.linuxPackagesFor kernel;
+
+  boot.extraModulePackages = [
+    # Loaded by device tree overlay
+    (config.boot.kernelPackages.callPackage ./morse_driver.nix { })
+  ];
 
   # fix the following error :
   # modprobe: FATAL: Module ahci not found in directory
   # https://github.com/NixOS/nixpkgs/issues/154163#issuecomment-1350599022
   nixpkgs.overlays = [
     (_final: super: {
-      makeModulesClosure = x: super.makeModulesClosure (x // { allowMissing = true; });
+      makeModulesClosure = x: super.makeModulesClosure (x // {
+        allowMissing = true;
+      });
     })
   ];
 
 }
+

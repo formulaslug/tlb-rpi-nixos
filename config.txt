@@ -54,3 +54,8 @@ disable_overscan=1
 
 [all]
 dtoverlay=dwc2
+dtparam=spi=on
+dtoverlay=spi1-2cs
+dtoverlay=mcp251xfd,spi1-0,interrupt=24,oscillator=20000000
+dtoverlay=mcp251xfd,spi1-1,interrupt=22,oscillator=20000000
+dtoverlay=morse-spi
